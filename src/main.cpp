@@ -250,7 +250,13 @@ void loop() {
     render::frame(dt, upTurns, apActive, leds);
     renderUs += (micros() - r0 - renderUs) * 0.05f;
 
-    bool wantSleep = !apActive && idleSeconds > SLEEP_AFTER_S;
+    // Never sleep while a computer is on the USB port: sleeping drops the
+    // serial connection and makes reflashing awkward. A power bank doesn't count.
+    bool usbHost = false;
+#if ARDUINO_USB_CDC_ON_BOOT
+    usbHost = Serial.isPlugged();
+#endif
+    bool wantSleep = !apActive && !usbHost && idleSeconds > SLEEP_AFTER_S;
     fade += (wantSleep ? -dt / 2.0f : dt / 1.5f);
     fade = constrain(fade, 0.0f, 1.0f);
 

@@ -109,8 +109,9 @@ static RGBf lookColor(const Look& L, float w) {
 // ---------- state ----------
 static int N = 0;
 static float phi[MAX_LEDS];      // board-frame angle of each LED, turns
-static float spark[MAX_LEDS];    // age of each LED's twinkle in seconds; <0 = none
-static const float TW_RISE = 0.30f, TW_FALL = 0.90f;   // slow in, slower out: no flashes
+static float spark[MAX_LEDS];    // brightness of each LED's spark, decaying fast
+static RGBf sparkCol[MAX_LEDS]; // and its color
+static float geomOffset = 0, geomDir = 1;
 
 static Look cur = {0, HORIZON}, nxt = {0, HORIZON};
 static float blend = 0;          // 0 = showing cur; >0 = fading to nxt
@@ -119,13 +120,17 @@ static float holdLeft = 30;
 static const float BASE_LEVEL = 0.55f;   // gradients leave headroom so sparkles pop
 static const float BLEND_SECONDS = 7.0f;
 
-static float sparkleWait = 12, sparkleAge = 0, sparkleDur = 0;
+// A sparkler: a patch of the wheel (fixed in space, drifting a little) that
+// spits sharp sparks for a few seconds, like a sparkler: bold pure colors
+// with some white-hot ones mixed in.
+static float sparkleWait = 5, sparkleAge = 0, sparkleDur = 0;
 static float sparkleLevel = 0;
+static float sparklerPos = 0, sparklerVel = 0, sparklerWidth = 0.05f;   // turns
 
 struct Star { bool on; float pos, vel, age, dur, tail; RGBf tint; };
 static const int NSTAR = 3;
 static Star stars[NSTAR];
-static float starWait = 5;
+static float starWait = 10;
 static int starBurst = 0;
 
 static void pickNext() {
@@ -138,7 +143,7 @@ void begin(int numLeds, uint32_t seed) {
     N = numLeds > MAX_LEDS ? MAX_LEDS : numLeds;
     rngState = seed ? seed : 1;
     buildPalettes();
-    for (int i = 0; i < N; i++) spark[i] = -1;
+    for (int i = 0; i < N; i++) spark[i] = 0;
     for (auto& s : stars) s.on = false;
     cur.pal = rnd() % NPAL;
     cur.map = HORIZON;
@@ -147,6 +152,8 @@ void begin(int numLeds, uint32_t seed) {
 }
 
 void setGeometry(float offsetTurns, bool reversed) {
+    geomOffset = offsetTurns;
+    geomDir = reversed ? -1.0f : 1.0f;
     for (int i = 0; i < N; i++)
         phi[i] = offsetTurns + (reversed ? -1.0f : 1.0f) * i / (float)N;
 }
@@ -174,15 +181,14 @@ static void spawnStar() {
         s.pos = rndf();
         s.vel = rndRange(0.6f, 1.3f) * ((rnd() & 1) ? 1.0f : -1.0f);
         s.age = 0;
-        s.dur = rndRange(1.8f, 3.0f);
-        s.tail = rndRange(0.12f, 0.26f);
-        RGBf t = pal(blend > 0.5f ? nxt.pal : cur.pal, rndf());
-        s.tint = {0.25f + 0.75f * t.r, 0.25f + 0.75f * t.g, 0.25f + 0.75f * t.b};
+        s.dur = rndRange(0.8f, 1.4f);
+        s.tail = rndRange(0.05f, 0.10f);
+        s.tint = hueColor(rndf());   // any fully saturated hue, never white
         return;
     }
 }
 
-static void animate(float dt) {
+static void animate(float dt, float upTurns) {
     phaseSlow = frac(phaseSlow + dt * 0.030f);
     phaseSpin = frac(phaseSpin + dt * 0.065f);
 
@@ -194,24 +200,36 @@ static void animate(float dt) {
         pickNext();
     }
 
-    // sparkle episodes: quiet most of the time, then a swell of glitter
+    // sparkler episodes: quiet most of the time, then a few seconds of fizz
     if (sparkleDur > 0) {
         sparkleAge += dt;
-        float s = sinf(3.14159265f * clamp01(sparkleAge / sparkleDur));
-        sparkleLevel = s * s;
-        if (sparkleAge >= sparkleDur) { sparkleDur = 0; sparkleLevel = 0; sparkleWait = rndRange(15, 40); }
+        // quick to light, burns steadily, sputters out
+        sparkleLevel = smooth(sparkleAge / 0.3f) * smooth((sparkleDur - sparkleAge) / 0.8f);
+        sparklerPos = frac(sparklerPos + sparklerVel * dt);
+        if (sparkleAge >= sparkleDur) { sparkleDur = 0; sparkleLevel = 0; sparkleWait = rndRange(8, 22); }
     } else if ((sparkleWait -= dt) <= 0) {
         sparkleAge = 0;
-        sparkleDur = rndRange(6, 12);
+        sparkleDur = rndRange(3, 7);
+        sparklerPos = rndf();
+        sparklerVel = rndRange(-0.06f, 0.06f);
+        sparklerWidth = rndRange(0.03f, 0.07f);
     }
-    for (int i = 0; i < N; i++) {
-        if (spark[i] >= 0 && (spark[i] += dt) > TW_RISE + TW_FALL) spark[i] = -1;
-    }
-    float expected = sparkleLevel * 0.12f * N * dt;   // up to ~1 in 8 LEDs per second
+    float decay = expf(-dt / 0.06f);
+    for (int i = 0; i < N; i++) spark[i] *= decay;
+    float expected = sparkleLevel * 140.0f * dt;      // sparks per second at full burn
     int births = (int)(expected + rndf());
     for (int k = 0; k < births; k++) {
-        int i = rnd() % N;
-        if (spark[i] < 0) spark[i] = 0;
+        // bunched around the sparkler's centre, a few flung wider
+        float g = (rndf() + rndf() + rndf() - 1.5f) * 2.0f;
+        float w = sparklerPos + g * sparklerWidth;                      // world angle
+        int i = (int)(frac((w + upTurns - geomOffset) * geomDir) * N);  // -> LED on the strip
+        if (i >= N) i = N - 1;
+        float b = rndRange(0.35f, 1.0f);
+        if (b > spark[i]) {
+            spark[i] = b;
+            // mostly bold pure hues, with some white-hot ones mixed in
+            sparkCol[i] = rndf() < 0.3f ? RGBf{1, 1, 1} : hueColor(rndf());
+        }
     }
 
     // shooting stars: singles, sometimes a little shower
@@ -225,14 +243,14 @@ static void animate(float dt) {
         spawnStar();
         if (starBurst > 0) { starBurst--; starWait = rndRange(0.25f, 0.6f); }
         else {
-            starWait = rndRange(4, 14);
-            if (rndf() < 0.3f) { starBurst = 1 + (int)(rnd() % 2); starWait = rndRange(0.25f, 0.6f); }
+            starWait = rndRange(12, 35);
+            if (rndf() < 0.15f) { starBurst = 1; starWait = rndRange(0.3f, 0.7f); }
         }
     }
 }
 
 void frame(float dt, float upTurns, bool marker, RGBf* out) {
-    animate(dt);
+    animate(dt, upTurns);
     const float mix = smooth(blend);
     const float aa = 1.3f / N;   // one-LED soft edge
 
@@ -244,30 +262,29 @@ void frame(float dt, float upTurns, bool marker, RGBf* out) {
             RGBf d = lookColor(nxt, w);
             c.r += (d.r - c.r) * mix; c.g += (d.g - c.g) * mix; c.b += (d.b - c.b) * mix;
         }
-        // Twinkle: the LED's own color swelling toward a bright pastel and back.
-        float tw = 0;
-        if (spark[i] >= 0) {
-            float a = spark[i];
-            tw = a < TW_RISE ? smooth(a / TW_RISE) : smooth(1 - (a - TW_RISE) / TW_FALL);
+        c.r *= BASE_LEVEL; c.g *= BASE_LEVEL; c.b *= BASE_LEVEL;
+
+        // Sparks: instant, vivid, gone in a blink. They replace the color
+        // underneath so a pure hue stays pure.
+        if (spark[i] > 0.02f) {
+            float k = spark[i] * spark[i] * 1.6f;
+            if (k > 1) k = 1;
+            c.r += (sparkCol[i].r - c.r) * k;
+            c.g += (sparkCol[i].g - c.g) * k;
+            c.b += (sparkCol[i].b - c.b) * k;
         }
-        float lift = BASE_LEVEL + 0.45f * tw, white = 0.40f * tw;
-        c.r = c.r * lift + white; c.g = c.g * lift + white; c.b = c.b * lift + white;
 
         for (const auto& s : stars) {
             if (!s.on) continue;
-            float env = smooth(s.age / 0.45f) * smooth((s.dur - s.age) / (0.4f * s.dur));
+            float env = smooth(s.age / 0.2f) * smooth((s.dur - s.age) / (0.4f * s.dur));
             float d = frac((s.pos - w) * (s.vel > 0 ? 1.0f : -1.0f));   // distance behind the head
-            if (d < s.tail) {
-                float x = 1 - d / s.tail;
-                float I = x * x * x * env;
-                float wh = x * x; wh *= wh; wh *= wh;                    // white-hot only at the head
-                c.r += (s.tint.r + (1 - s.tint.r) * wh) * I;
-                c.g += (s.tint.g + (1 - s.tint.g) * wh) * I;
-                c.b += (s.tint.b + (1 - s.tint.b) * wh) * I;
-            } else if (1 - d < aa) {
-                float I = (1 - (1 - d) / aa) * env;
-                c.r += I; c.g += I; c.b += I;
-            }
+            float I = 0;
+            if (d < s.tail) { float x = 1 - d / s.tail; I = x * x * env; }
+            else if (1 - d < aa) I = (1 - (1 - d) / aa) * env;          // soft leading edge
+            // Replace rather than add, so the star keeps its own pure color.
+            c.r += (s.tint.r - c.r) * I;
+            c.g += (s.tint.g - c.g) * I;
+            c.b += (s.tint.b - c.b) * I;
         }
 
         if (marker) {

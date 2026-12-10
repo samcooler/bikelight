@@ -6,9 +6,9 @@ chained after the board's own 8x8 matrix.
 
 Gradients hold still in space while the wheel spins through them. Looks
 crossfade every 25-45 s between six saturated palettes (sunset, ocean, aurora,
-candy, citrus, rainbow) and four layouts (horizon, tide, orbit, duo). Soft
-twinkles swell in now and then, and shooting stars lap the rim. Everything
-fades in and out; nothing flashes.
+candy, citrus, rainbow) and four layouts (horizon, tide, orbit, duo). Now
+and then a sparkler lights up one patch of the wheel with sharp sparks in bold colors and white,
+and a short shooting star in a pure saturated color laps the rim.
 
 ## Wiring
 
@@ -71,8 +71,7 @@ and orientation are `MATRIX_LEVEL`, `MATRIX_QUARTER_TURNS` and `MATRIX_FLIP` in
 - A dark strip still draws about 1 mA per LED, so unplug for storage.
   Some power banks switch off at that low a load; if yours does, unplug and
   replug to restart.
-- USB serial disappears while asleep. To flash then, jiggle the board or use
-  BOOT + RESET.
+- It does not sleep while plugged into a computer, so it stays flashable.
 
 ## Limits
 
